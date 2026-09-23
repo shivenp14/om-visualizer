@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Motion Review</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main>
+      <section id="upload-screen" class="upload-screen">
+        <div class="upload-card">
+          <p class="eyebrow">Motion Review</p>
+          <h1>Open a recording</h1>
+          <p class="hint">Choose a unified data ZIP or folder.</p>
+          <div class="upload-actions">
+            <label class="button primary">
+              Choose ZIP
+              <input id="zip-input" type="file" accept=".zip,application/zip" />
+            </label>
+            <label class="button secondary">
+              Choose folder
+              <input id="folder-input" type="file" webkitdirectory multiple />
+            </label>
+          </div>
+          <p id="status" class="status" role="status"></p>
+        </div>
+      </section>
+
+      <section id="viewer" class="viewer" hidden>
+        <header class="viewer-header">
+          <div>
+            <p class="eyebrow">Motion Review</p>
+            <h1 id="session-name">Recording</h1>
+          </div>
+          <button id="open-another" class="text-button" type="button">Open another</button>
+        </header>
+
+        <div class="workspace">
+          <section class="video-panel" aria-label="Video player">
+            <video id="video" controls playsinline></video>
+          </section>
+
+          <aside class="charts-panel" aria-label="Sensor data charts">
+            <div class="device-tabs" role="tablist" aria-label="Sensor source">
+              <button class="device-tab active" id="watch-tab" type="button" role="tab" aria-selected="true">Watch</button>
+              <button class="device-tab" id="phone-tab" type="button" role="tab" aria-selected="false">Phone</button>
+            </div>
+            <div id="chart-list" class="chart-list"></div>
+            <div class="timeline-label"><span id="source-label">Watch data</span><span>Motion 5s · Slow sensors 15–30s</span></div>
+          </aside>
+        </div>
+      </section>
+    </main>
+
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
