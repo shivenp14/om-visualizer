@@ -25,11 +25,11 @@ async function loadZip(file) {
     if (!window.JSZip) throw Error('ZIP support could not load. Choose a folder instead.');
     const zip = await JSZip.loadAsync(file);
     const entries = Object.values(zip.files).filter(x => !x.dir);
-    const videoEntry = entries.find(x => /phone_video\.(mov|mp4|m4v)$/i.test(x.name));
-    if (!videoEntry) throw Error('Missing phone_video.mov.');
-    const csvEntries = entries.filter(x => /\.csv$/i.test(x.name));
+    const videoEntry = entries.find(x => isPhoneVideo(x.name));
+    if (!videoEntry) throw Error('Missing phone-data/video.mov or phone_video.mov.');
+    const csvEntries = entries.filter(x => /\.csv$/i.test(x.name) || baseName(x.name) === 'sync-record.json');
     const texts = await Promise.all(csvEntries.map(x => x.async('text')));
-    const files = new Map(csvEntries.map((x, i) => [baseName(x.name).toLowerCase(), texts[i]]));
+    const files = new Map(csvEntries.map((x, i) => [fileKey(x.name), texts[i]]));
     await openSession(file.name.replace(/\.zip$/i, ''), await videoEntry.async('blob'), files);
   } catch (error) { setStatus(error.message, true); }
 }
@@ -37,20 +37,22 @@ async function loadZip(file) {
 async function loadFolder(files) {
   setStatus('Opening folder…');
   try {
-    const videoFile = files.find(x => /phone_video\.(mov|mp4|m4v)$/i.test(x.name));
-    if (!videoFile) throw Error('Missing phone_video.mov.');
-    const csvFiles = files.filter(x => /\.csv$/i.test(x.name));
+    const videoFile = files.find(x => isPhoneVideo(x.webkitRelativePath || x.name));
+    if (!videoFile) throw Error('Missing phone-data/video.mov or phone_video.mov.');
+    const csvFiles = files.filter(x => /\.csv$/i.test(x.name) || x.name === 'sync-record.json');
     const texts = await Promise.all(csvFiles.map(x => x.text()));
-    const map = new Map(csvFiles.map((x, i) => [x.name.toLowerCase(), texts[i]]));
+    const map = new Map(csvFiles.map((x, i) => [fileKey(x.webkitRelativePath || x.name), texts[i]]));
     await openSession(files[0].webkitRelativePath.split('/')[0] || 'Recording', videoFile, map);
   } catch (error) { setStatus(error.message, true); }
 }
 
 async function openSession(name, blob, files) {
-  if (!files.has('merged_motion.csv') || !files.has('phone_media_timestamps.csv')) throw Error('Missing required motion or media timestamps file.');
+  const mediaText = files.get('phone-data/media-timestamps.csv') || files.get('phone_media_timestamps.csv');
+  const hasMotion = files.has('watch-data/motion.csv') || files.has('phone-data/motion.csv') || files.has('merged_motion.csv');
+  if (!hasMotion || !mediaText) throw Error('Missing required motion or media timestamps file.');
   setStatus('Reading all sensor data…');
   await new Promise(r => setTimeout(r));
-  videoStart = getVideoStart(parseCsv(files.get('phone_media_timestamps.csv')));
+  videoStart = getVideoStart(parseCsv(mediaText), files.get('sync-record.json'));
   data = buildData(files);
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = URL.createObjectURL(blob);
@@ -61,40 +63,70 @@ async function openSession(name, blob, files) {
   selectDevice('watch');
 }
 
+// Retain device paths: both devices have motion.csv and location.csv.
+function fileKey(path) {
+  const normalized = path.replace(/\\/g, '/').toLowerCase();
+  const match = normalized.match(/(?:^|\/)((?:phone|watch)-data\/.*)$/);
+  return match ? match[1] : baseName(normalized);
+}
+
+function isPhoneVideo(path) {
+  return /(?:^|\/)phone_video\.(mov|mp4|m4v)$/i.test(path)
+    || /(?:^|\/)phone-data\/video\.(mov|mp4|m4v)$/i.test(path);
+}
+
+function deviceTable(files, device, filename) {
+  const direct = files.get(`${device}-data/${filename}`);
+  if (direct) return { table: parseCsv(direct), prefix: '' };
+  // Support older merged exports without transforming separate-device files.
+  const legacy = files.get(`merged_${filename}`);
+  return legacy ? { table: parseCsv(legacy), prefix: `${device}_` } : null;
+}
+
 function buildData(files) {
   const out = { watch: [], phone: [] };
-  const motion = parseCsv(files.get('merged_motion.csv'));
   const motionGroups = [
     ['Acceleration', 'g', 'userAcceleration', ['X', 'Y', 'Z']],
     ['Rotation rate', 'rad/s', 'rotationRate', ['X', 'Y', 'Z']],
     ['Gravity', 'g', 'gravity', ['X', 'Y', 'Z']],
     ['Raw orientation', 'quaternion', 'rawQuaternion', ['X', 'Y', 'Z', 'W'], 'orientation']
   ];
-  for (const d of ['watch', 'phone']) for (const [title, unit, field, axes, type] of motionGroups) {
-    addChart(out[d], motion, title, unit, `${d}_timestampUnixMilliseconds`, axes.map(x => `${d}_${field}${x}`), axes, type);
-  }
-  addChart(out.watch, motion, 'Neutral orientation', 'quaternion', 'watch_timestampUnixMilliseconds', ['X', 'Y', 'Z', 'W'].map(x => `watch_neutralRelativeQuaternion${x}`), ['X', 'Y', 'Z', 'W'], 'orientation');
-  addChart(out.phone, motion, 'Orientation', 'quaternion', 'phone_timestampUnixMilliseconds', ['X', 'Y', 'Z', 'W'].map(x => `phone_quaternion${x}`), ['X', 'Y', 'Z', 'W'], 'orientation');
-  addChart(out.phone, motion, 'Euler angles', 'radians', 'phone_timestampUnixMilliseconds', ['phone_rollRadians', 'phone_pitchRadians', 'phone_yawRadians'], ['Roll', 'Pitch', 'Yaw']);
-  addChart(out.phone, motion, 'Magnetic field', 'µT', 'phone_timestampUnixMilliseconds', ['phone_magneticFieldX', 'phone_magneticFieldY', 'phone_magneticFieldZ'], ['X', 'Y', 'Z']);
-  addChart(out.phone, motion, 'Magnetic accuracy', 'level', 'phone_timestampUnixMilliseconds', ['phone_magneticFieldAccuracy'], ['Accuracy']);
-  addChart(out.phone, motion, 'Forward calibration', 'status', 'phone_timestampUnixMilliseconds', ['phone_isForwardCalibrated'], ['Calibrated'], 'status');
-
-  if (files.has('merged_location.csv')) {
-    const location = parseCsv(files.get('merged_location.csv'));
-    for (const d of ['watch', 'phone']) {
-      const p = `${d}_`;
-      const t = `${p}timestampUnixMilliseconds`;
-      addChart(out[d], location, 'Location trail', 'meters', t, [`${p}latitude`, `${p}longitude`], ['Latitude', 'Longitude'], 'trajectory', 30000);
-      addChart(out[d], location, 'Altitude', 'm', t, [`${p}altitudeMeters`], ['Altitude']);
-      addChart(out[d], location, 'Location accuracy', 'm', t, [`${p}horizontalAccuracyMeters`, `${p}verticalAccuracyMeters`], ['Horizontal', 'Vertical'], 'metrics', 30000);
-      addChart(out[d], location, 'Speed', 'm/s', t, [`${p}speedMetersPerSecond`, `${p}speedAccuracyMetersPerSecond`], ['Speed', 'Accuracy'], 'speed', 30000);
-      addChart(out[d], location, 'Course', 'degrees', t, [`${p}courseDegrees`], ['Course'], 'compass', 30000);
+  for (const d of ['watch', 'phone']) {
+    const motion = deviceTable(files, d, 'motion.csv');
+    if (motion) {
+      const { table, prefix: p } = motion;
+      const time = `${p}timestampUnixMilliseconds`;
+      const add = (title, unit, columns, labels, type) =>
+        addChart(out[d], table, title, unit, time, columns.map(c => `${p}${c}`), labels, type);
+      for (const [title, unit, field, axes, type] of motionGroups)
+        add(title, unit, axes.map(axis => `${field}${axis}`), axes, type);
+      if (d === 'watch') {
+        add('Neutral orientation', 'quaternion', ['X', 'Y', 'Z', 'W'].map(x => `neutralRelativeQuaternion${x}`), ['X', 'Y', 'Z', 'W'], 'orientation');
+      } else {
+        add('Orientation', 'quaternion', ['X', 'Y', 'Z', 'W'].map(x => `quaternion${x}`), ['X', 'Y', 'Z', 'W'], 'orientation');
+        add('Euler angles', 'radians', ['rollRadians', 'pitchRadians', 'yawRadians'], ['Roll', 'Pitch', 'Yaw']);
+        add('Magnetic field', 'µT', ['magneticFieldX', 'magneticFieldY', 'magneticFieldZ'], ['X', 'Y', 'Z']);
+        add('Magnetic accuracy', 'level', ['magneticFieldAccuracy'], ['Accuracy']);
+        add('Forward calibration', 'status', ['isForwardCalibrated'], ['Calibrated'], 'status');
+      }
+    }
+    const location = deviceTable(files, d, 'location.csv');
+    if (location) {
+      const { table, prefix: p } = location;
+      const time = `${p}timestampUnixMilliseconds`;
+      const add = (title, unit, columns, labels, type, windowMs) =>
+        addChart(out[d], table, title, unit, time, columns.map(c => `${p}${c}`), labels, type, windowMs);
+      add('Location trail', 'meters', ['latitude', 'longitude'], ['Latitude', 'Longitude'], 'trajectory', 30000);
+      add('Altitude', 'm', ['altitudeMeters'], ['Altitude']);
+      add('Location accuracy', 'm', ['horizontalAccuracyMeters', 'verticalAccuracyMeters'], ['Horizontal', 'Vertical'], 'metrics', 30000);
+      add('Speed', 'm/s', ['speedMetersPerSecond', 'speedAccuracyMetersPerSecond'], ['Speed', 'Accuracy'], 'speed', 30000);
+      add('Course', 'degrees', ['courseDegrees'], ['Course'], 'compass', 30000);
     }
   }
-  addFileCharts(out.watch, files.get('heading.csv'), [['Heading', 'degrees', ['magnetic_heading_deg', 'true_heading_deg'], ['Magnetic', 'True'], 'compass', 30000], ['Heading accuracy', 'degrees', ['heading_accuracy_deg'], ['Accuracy'], 'metrics', 30000]]);
-  addFileCharts(out.watch, files.get('altimeter.csv'), [['Relative altitude', 'm', ['relative_altitude_m'], ['Altitude'], 'timeseries', 30000], ['Air pressure', 'kPa', ['pressure_kpa'], ['Pressure'], 'timeseries', 30000]]);
-  addFileCharts(out.watch, files.get('pedometer.csv'), [['Step count', 'steps', ['step_count'], ['Steps'], 'value', 30000], ['Cadence', 'steps/s', ['current_cadence_steps_s'], ['Cadence'], 'timeseries', 15000]]);
+  const watchFile = name => files.get(`watch-data/${name}`) || files.get(name);
+  addFileCharts(out.watch, watchFile('heading.csv'), [['Heading', 'degrees', ['magnetic_heading_deg', 'true_heading_deg'], ['Magnetic', 'True'], 'compass', 30000], ['Heading accuracy', 'degrees', ['heading_accuracy_deg'], ['Accuracy'], 'metrics', 30000]]);
+  addFileCharts(out.watch, watchFile('altimeter.csv'), [['Relative altitude', 'm', ['relative_altitude_m'], ['Altitude'], 'timeseries', 30000], ['Air pressure', 'kPa', ['pressure_kpa'], ['Pressure'], 'timeseries', 30000]]);
+  addFileCharts(out.watch, watchFile('pedometer.csv'), [['Step count', 'steps', ['step_count'], ['Steps'], 'value', 30000], ['Cadence', 'steps/s', ['current_cadence_steps_s'], ['Cadence'], 'timeseries', 15000]]);
   return out;
 }
 
@@ -105,7 +137,8 @@ function addFileCharts(target, text, definitions) {
 }
 
 function addChart(target, table, title, unit, timeName, columns, labels, type = 'timeseries', windowMs = 5000) {
-  const timeIndex = table.headers.indexOf(timeName);
+  const syncedName = timeName.replace('timestampUnixMilliseconds', 'syncedUnixMilliseconds');
+  const timeIndex = table.headers.indexOf(table.headers.includes(syncedName) ? syncedName : timeName);
   const indices = columns.map(x => table.headers.indexOf(x));
   if (timeIndex < 0 || indices.every(x => x < 0)) return;
   const series = labels.map(name => ({ name, points: [] }));
@@ -122,6 +155,7 @@ function addChart(target, table, title, unit, timeName, columns, labels, type = 
     });
   }
   const populated = series.filter(x => x.points.length);
+  populated.forEach(s => s.points.sort((a, b) => a.time - b.time));
   if (populated.length) target.push({ title, unit, series: populated, type, windowMs });
 }
 
@@ -142,10 +176,17 @@ function splitLine(line) {
   return result;
 }
 
-function getVideoStart(table) {
+function getVideoStart(table, recordText) {
+  if (recordText) {
+    const record = JSON.parse(recordText);
+    const origin = record.mediaMappings?.phoneMOV?.originMs;
+    if (typeof origin !== 'number' || !Number.isFinite(origin)) throw Error('Invalid synchronized video mapping.');
+    return origin;
+  }
   const type = table.headers.indexOf('mediaType');
-  const time = table.headers.indexOf('timestampUnixMilliseconds');
-  const row = table.rows.find(x => x[type] === 'video' && valid(x[time]));
+  const time = table.headers.indexOf(table.headers.includes('syncedUnixMilliseconds') ? 'syncedUnixMilliseconds' : 'timestampUnixMilliseconds');
+  const written = table.headers.indexOf('wasWritten');
+  const row = table.rows.find(x => x[type] === 'video' && valid(x[time]) && (written < 0 || x[written] === 'true'));
   if (!row) throw Error('No video timestamp was found.');
   return Number(row[time]);
 }
@@ -199,20 +240,21 @@ function drawChart(canvas, chart, cursor) {
   const windowMs = chart.windowMs || 5000;
   const minT = cursor - windowMs / 2, maxT = cursor + windowMs / 2;
   const visible = chart.series.map(s => s.points.filter(p => p.time >= minT && p.time <= maxT));
+  const current = visible.map(points => points.filter(p => p.time <= cursor));
   if (chart.type === 'trajectory') {
-    drawTrajectory(ctx, box, pad, visible, cursor, windowMs);
+    drawTrajectory(ctx, box, pad, current, cursor, windowMs);
     return;
   }
   if (chart.type === 'compass') {
-    drawCompass(ctx, box, visible);
+    drawCompass(ctx, box, current);
     return;
   }
   if (chart.type === 'orientation') {
-    drawOrientation(ctx, box, visible);
+    drawOrientation(ctx, box, current);
     return;
   }
   if (chart.type === 'status' || chart.type === 'value' || chart.type === 'metrics') {
-    drawCurrentValue(ctx, box, visible, chart);
+    drawCurrentValue(ctx, box, current, chart);
     return;
   }
   let values = visible.flatMap(points => points.map(p => p.value));
