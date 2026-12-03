@@ -81,3 +81,36 @@ test('current orientation never displays a future sample', () => {
   assert.equal(context.shown.length, 1);
   assert.equal(context.shown[0].time, 900);
 });
+
+test('motion scale stays stable across windows and includes recording spikes', () => {
+  const context = app();
+  context.files = new Map([['watch-data/motion.csv', 'timestampUnixMilliseconds,userAccelerationX\n0,0.01\n5000,4.5\n10000,0.02\n']]);
+  const chart = vm.runInContext('buildData(files).watch[0]', context);
+  assert.ok(chart.valueRange[0] <= -2);
+  assert.ok(chart.valueRange[1] > 4.5);
+  context.chart = chart;
+  context.devicePixelRatio = 1;
+  context.video = { currentTime: 0 };
+  const labels = [];
+  context.canvas = {
+    getBoundingClientRect() { return { width: 400, height: 200 }; },
+    getContext() {
+      return {
+        scale() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+        fillText(label) { labels.push(label); }
+      };
+    }
+  };
+  vm.runInContext('plot = (ctx, points) => { globalThis.shown = points; }', context);
+  let firstTicks;
+  for (const cursor of [0, 5000, 10000]) {
+    labels.length = 0;
+    context.cursor = cursor;
+    vm.runInContext('drawChart(canvas, chart, cursor)', context);
+    assert.deepEqual(Array.from(context.shown, point => point.time), [cursor]);
+    const ticks = labels.slice(0, 4);
+    assert.equal(ticks.length, 4);
+    firstTicks ??= ticks;
+    assert.deepEqual(ticks, firstTicks);
+  }
+});

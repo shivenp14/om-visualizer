@@ -156,7 +156,39 @@ function addChart(target, table, title, unit, timeName, columns, labels, type = 
   }
   const populated = series.filter(x => x.points.length);
   populated.forEach(s => s.points.sort((a, b) => a.time - b.time));
-  if (populated.length) target.push({ title, unit, series: populated, type, windowMs });
+  if (populated.length) {
+    const chart = { title, unit, series: populated, type, windowMs };
+    chart.valueRange = getValueRange(chart);
+    target.push(chart);
+  }
+}
+
+// Use the full recording for a stable vertical scale as the time window moves.
+// Minimum ranges for motion sensors keep ordinary sensor noise in context.
+function getValueRange(chart) {
+  const defaults = {
+    'Acceleration': [-2, 2],
+    'Rotation rate': [-5, 5],
+    'Gravity': [-1, 1],
+    'Euler angles': [-Math.PI, Math.PI],
+    'Magnetic field': [-100, 100],
+    'Magnetic accuracy': [-1, 3]
+  };
+  let values = chart.series.flatMap(series => series.points.map(point => point.value));
+  if (chart.type === 'speed' && chart.series.length > 1) {
+    const accuracy = new Map(chart.series[1].points.map(point => [point.time, point.value]));
+    values = chart.series[0].points.flatMap(point => accuracy.has(point.time)
+      ? [point.value - accuracy.get(point.time), point.value + accuracy.get(point.time)] : [point.value]);
+  }
+  const bounds = defaults[chart.title];
+  let min = bounds ? bounds[0] : Infinity;
+  let max = bounds ? bounds[1] : -Infinity;
+  // Avoid spreading large recordings into a function call.
+  for (const value of values) { min = Math.min(min, value); max = Math.max(max, value); }
+  if (!Number.isFinite(min)) return [0, 1];
+  if (min === max) { min -= .5; max += .5; }
+  const margin = (max - min) * .08;
+  return [min - margin, max + margin];
 }
 
 function parseCsv(text) {
@@ -257,15 +289,7 @@ function drawChart(canvas, chart, cursor) {
     drawCurrentValue(ctx, box, current, chart);
     return;
   }
-  let values = visible.flatMap(points => points.map(p => p.value));
-  if (chart.type === 'speed' && visible.length > 1) {
-    const accuracy = new Map(visible[1].map(point => [point.time, point.value]));
-    values = visible[0].flatMap(point => accuracy.has(point.time) ? [point.value - accuracy.get(point.time), point.value + accuracy.get(point.time)] : [point.value]);
-  }
-  let minV = values.length ? Math.min(...values) : 0;
-  let maxV = values.length ? Math.max(...values) : 1;
-  if (minV === maxV) { minV -= .5; maxV += .5; }
-  const margin = (maxV - minV) * .08; minV -= margin; maxV += margin;
+  const [minV, maxV] = chart.valueRange || getValueRange(chart);
   const width = box.width - pad.left - pad.right, height = box.height - pad.top - pad.bottom;
   const x = t => pad.left + (t - minT) / windowMs * width;
   const y = v => pad.top + height - (v - minV) / (maxV - minV) * height;
