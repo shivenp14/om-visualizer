@@ -13,6 +13,7 @@ let objectUrl;
 let frameId;
 let captionTrack;
 let transcriptRequest = 0;
+let recordingRequest = 0;
 
 inputs.zip.onchange = () => inputs.zip.files[0] && loadZip(inputs.zip.files[0]);
 inputs.folder.onchange = () => inputs.folder.files.length && loadFolder([...inputs.folder.files]);
@@ -73,6 +74,7 @@ function setTranscriptStatus(message, error = false) {
 }
 
 async function loadZip(file) {
+  const request = ++recordingRequest;
   setStatus('Opening ZIP…');
   try {
     if (!window.JSZip) throw Error('ZIP support could not load. Choose a folder instead.');
@@ -83,30 +85,53 @@ async function loadZip(file) {
     const csvEntries = entries.filter(x => /\.csv$/i.test(x.name) || baseName(x.name) === 'sync-record.json');
     const texts = await Promise.all(csvEntries.map(x => x.async('text')));
     const files = new Map(csvEntries.map((x, i) => [fileKey(x.name), texts[i]]));
-    await openSession(file.name.replace(/\.zip$/i, ''), await videoEntry.async('blob'), files);
-  } catch (error) { setStatus(error.message, true); }
+    const transcriptEntry = matchingTranscript(entries, videoEntry.name, entry => entry.name);
+    const transcript = transcriptEntry && { name: 'transcript.json', text: () => transcriptEntry.async('text') };
+    await openSession(file.name.replace(/\.zip$/i, ''), await videoEntry.async('blob'), files, transcript, request);
+  } catch (error) {
+    if (request === recordingRequest) setStatus(error.message, true);
+  }
 }
 
 async function loadFolder(files) {
+  const request = ++recordingRequest;
   setStatus('Opening folder…');
   try {
-    const videoFile = files.find(x => isPhoneVideo(x.webkitRelativePath || x.name));
+    const path = file => file.webkitRelativePath || file.name;
+    const videoFile = files.find(file => isPhoneVideo(path(file)));
     if (!videoFile) throw Error('Missing phone-data/video.mov or phone_video.mov.');
     const csvFiles = files.filter(x => /\.csv$/i.test(x.name) || x.name === 'sync-record.json');
     const texts = await Promise.all(csvFiles.map(x => x.text()));
-    const map = new Map(csvFiles.map((x, i) => [fileKey(x.webkitRelativePath || x.name), texts[i]]));
-    await openSession(files[0].webkitRelativePath.split('/')[0] || 'Recording', videoFile, map);
-  } catch (error) { setStatus(error.message, true); }
+    const map = new Map(csvFiles.map((x, i) => [fileKey(path(x)), texts[i]]));
+    const transcript = matchingTranscript(files, path(videoFile), path);
+    await openSession(files[0].webkitRelativePath.split('/')[0] || 'Recording', videoFile, map, transcript, request);
+  } catch (error) {
+    if (request === recordingRequest) setStatus(error.message, true);
+  }
 }
 
-async function openSession(name, blob, files) {
+function matchingTranscript(entries, videoPath, path) {
+  const normalize = name => name.replace(/\\/g, '/').toLowerCase();
+  const directory = normalize(videoPath).split('/').slice(0, -1);
+  const besideVideo = [...directory, 'transcript.json'].join('/');
+  const sessionRoot = directory.at(-1) === 'phone-data'
+    ? [...directory.slice(0, -1), 'transcript.json'].join('/')
+    : besideVideo;
+  return entries.find(entry => normalize(path(entry)) === besideVideo)
+    ?? entries.find(entry => normalize(path(entry)) === sessionRoot);
+}
+
+async function openSession(name, blob, files, transcript, request = ++recordingRequest) {
+  if (request !== recordingRequest) return;
   const mediaText = files.get('phone-data/media-timestamps.csv') || files.get('phone_media_timestamps.csv');
   const hasMotion = files.has('watch-data/motion.csv') || files.has('phone-data/motion.csv') || files.has('merged_motion.csv');
   if (!hasMotion || !mediaText) throw Error('Missing required motion or media timestamps file.');
   setStatus('Reading all sensor data…');
   await new Promise(r => setTimeout(r));
+  if (request !== recordingRequest) return;
   videoStart = getVideoStart(parseCsv(mediaText), files.get('sync-record.json'));
   data = buildData(files);
+  resetTranscript();
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = URL.createObjectURL(blob);
   video.src = objectUrl;
@@ -114,6 +139,7 @@ async function openSession(name, blob, files) {
   $('#upload-screen').hidden = true;
   $('#viewer').hidden = false;
   selectDevice('watch');
+  if (transcript) await loadTranscript(transcript);
 }
 
 // Retain device paths: both devices have motion.csv and location.csv.
@@ -514,6 +540,7 @@ function format(value) {
 }
 
 function reset() {
+  recordingRequest++;
   resetTranscript();
   cancelAnimationFrame(frameId); video.pause(); video.removeAttribute('src'); video.load();
   if (objectUrl) URL.revokeObjectURL(objectUrl);

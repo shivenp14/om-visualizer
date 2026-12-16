@@ -1,7 +1,8 @@
 // Each format reads a file and returns cues with video-relative start/end
 // times in seconds, plain text, and an optional speaker label.
 const transcriptFormats = [
-  { extension: '.xlsx', read: readTranscriptWorkbook }
+  { extension: '.xlsx', read: readTranscriptWorkbook },
+  { extension: '.json', read: readRecorderTranscript }
 ];
 
 async function readTranscript(file) {
@@ -18,6 +19,66 @@ async function readTranscript(file) {
 
 function isValidTranscriptCue({ start, end, text }) {
   return Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start && text.trim() !== '';
+}
+
+async function readRecorderTranscript(file) {
+  let document;
+  try {
+    document = JSON.parse(await file.text());
+  } catch {
+    throw Error('Could not read the transcript JSON.');
+  }
+  if (document?.schemaVersion !== 1 || !Array.isArray(document.segments)) {
+    throw Error('Choose a version 1 recorder transcript with timed segments.');
+  }
+
+  const segments = [];
+  for (const segment of document.segments) {
+    if (!segment || typeof segment.text !== 'string' || !Number.isFinite(segment.durationSeconds)) continue;
+    const start = segment.startSeconds;
+    const end = start + segment.durationSeconds;
+    if (isValidTranscriptCue({ start, end, text: segment.text })) segments.push({ start, end, text: segment.text });
+  }
+  segments.sort((a, b) => a.start - b.start);
+  return groupRecorderSegments(segments);
+}
+
+function groupRecorderSegments(segments) {
+  const maxCharacters = 72;
+  const maxSeconds = 5;
+  const pauseSeconds = 0.75;
+  const minSeconds = 0.9;
+  const cues = [];
+  let phrase;
+  for (const segment of segments) {
+    if (phrase) {
+      // Apple preserves the leading spaces that join each segment to the previous one.
+      const text = (phrase.text + segment.text).trim();
+      const end = Math.max(phrase.end, segment.end);
+      const finishedSentence = /[.!?…]["”')\]]*$/.test(phrase.text);
+      if (!finishedSentence && segment.start - phrase.end <= pauseSeconds &&
+          end - phrase.start <= maxSeconds && text.length <= maxCharacters) {
+        phrase.text = text;
+        phrase.end = end;
+        continue;
+      }
+      // Give short replies time to read while keeping distinct captions from overlapping.
+      if (segment.start > phrase.start) {
+        phrase.end = Math.min(segment.start, Math.max(phrase.end, phrase.start + minSeconds));
+        cues.push(phrase);
+      } else {
+        phrase.text = text;
+        phrase.end = end;
+        continue;
+      }
+    }
+    phrase = { ...segment, text: segment.text.trim() };
+  }
+  if (phrase) {
+    phrase.end = Math.max(phrase.end, phrase.start + minSeconds);
+    cues.push(phrase);
+  }
+  return cues;
 }
 
 async function readTranscriptWorkbook(file) {
