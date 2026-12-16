@@ -8,6 +8,7 @@ function app() {
   const elements = new Map();
   const element = () => ({ hidden: true, files: [], classList: { toggle() {} }, setAttribute() {}, replaceChildren() {}, append() {}, querySelectorAll() { return []; }, pause() {}, load() {}, removeAttribute() {} });
   const context = vm.createContext({ document: { querySelector(s) { if (!elements.has(s)) elements.set(s, element()); return elements.get(s); }, createElement: element }, window: {}, URL: { createObjectURL() { return 'blob:test'; }, revokeObjectURL() {} }, requestAnimationFrame() {}, cancelAnimationFrame() {}, setTimeout, console });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'transcripts.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8'), context);
   return context;
 }

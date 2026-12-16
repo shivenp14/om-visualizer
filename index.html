@@ -33,12 +33,17 @@
             <p class="eyebrow">Motion Review</p>
             <h1 id="session-name">Recording</h1>
           </div>
-          <button id="open-another" class="text-button" type="button">Open another</button>
+          <div class="viewer-actions">
+            <button id="transcript-button" class="text-button" type="button">Add transcript</button>
+            <input id="transcript-input" type="file" hidden />
+            <button id="open-another" class="text-button" type="button">Open another</button>
+          </div>
         </header>
 
         <div class="workspace">
           <section class="video-panel" aria-label="Video player">
             <video id="video" controls playsinline></video>
+            <p id="transcript-status" class="transcript-status" role="status" hidden></p>
           </section>
 
           <aside class="charts-panel" aria-label="Sensor data charts">
@@ -54,6 +59,7 @@
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <script src="transcripts.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

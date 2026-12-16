@@ -1,6 +1,9 @@
 const $ = s => document.querySelector(s);
 const inputs = { zip: $('#zip-input'), folder: $('#folder-input') };
 const video = $('#video');
+const transcriptInput = $('#transcript-input');
+const transcriptButton = $('#transcript-button');
+const transcriptStatus = $('#transcript-status');
 const chartList = $('#chart-list');
 const palette = ['#13795b', '#d2783f', '#4866a8', '#9a5cad', '#b84b51', '#288c9c'];
 let data = { watch: [], phone: [] };
@@ -8,16 +11,66 @@ let videoStart = 0;
 let device = 'watch';
 let objectUrl;
 let frameId;
+let captionTrack;
+let transcriptRequest = 0;
 
 inputs.zip.onchange = () => inputs.zip.files[0] && loadZip(inputs.zip.files[0]);
 inputs.folder.onchange = () => inputs.folder.files.length && loadFolder([...inputs.folder.files]);
 $('#open-another').onclick = reset;
 $('#watch-tab').onclick = () => selectDevice('watch');
 $('#phone-tab').onclick = () => selectDevice('phone');
+transcriptInput.accept = transcriptFormats.map(({ extension }) => extension).join(',');
+transcriptButton.onclick = () => transcriptInput.click();
+transcriptInput.onchange = () => {
+  const file = transcriptInput.files[0];
+  transcriptInput.value = '';
+  if (file) loadTranscript(file);
+};
 video.onplay = animate;
 video.onpause = drawAll;
 video.onseeked = drawAll;
 window.onresize = drawAll;
+
+async function loadTranscript(file) {
+  const request = ++transcriptRequest;
+  setTranscriptStatus('Reading transcript…');
+  try {
+    const cues = (await readTranscript(file)).map(cue => new VTTCue(cue.start, cue.end, captionText(cue)));
+    if (request !== transcriptRequest) return;
+
+    captionTrack ??= video.addTextTrack('captions', 'Transcript');
+    captionTrack.mode = 'hidden';
+    removeCaptionCues();
+    for (const cue of cues) captionTrack.addCue(cue);
+    captionTrack.mode = 'showing';
+    transcriptButton.textContent = 'Replace transcript';
+    setTranscriptStatus('');
+  } catch (error) {
+    if (request === transcriptRequest) setTranscriptStatus(error.message || 'Could not read the transcript.', true);
+  }
+}
+
+function removeCaptionCues() {
+  for (const cue of Array.from(captionTrack.cues)) captionTrack.removeCue(cue);
+}
+
+function resetTranscript() {
+  transcriptRequest++;
+  if (captionTrack) {
+    captionTrack.mode = 'hidden';
+    removeCaptionCues();
+    captionTrack.mode = 'disabled';
+  }
+  transcriptInput.value = '';
+  transcriptButton.textContent = 'Add transcript';
+  setTranscriptStatus('');
+}
+
+function setTranscriptStatus(message, error = false) {
+  transcriptStatus.textContent = message;
+  transcriptStatus.hidden = !message;
+  transcriptStatus.classList.toggle('error', error);
+}
 
 async function loadZip(file) {
   setStatus('Opening ZIP…');
@@ -461,6 +514,7 @@ function format(value) {
 }
 
 function reset() {
+  resetTranscript();
   cancelAnimationFrame(frameId); video.pause(); video.removeAttribute('src'); video.load();
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = null; data = { watch: [], phone: [] }; chartList.replaceChildren();
