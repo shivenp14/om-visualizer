@@ -11,11 +11,13 @@ async function readTranscript(file) {
     throw Error(`Choose a supported transcript file (${extensions}).`);
   }
 
-  const cues = (await format.read(file)).filter(({ start, end, text }) =>
-    Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start && text.trim()
-  );
+  const cues = (await format.read(file)).filter(isValidTranscriptCue);
   if (!cues.length) throw Error('No captions with valid start and end times were found.');
   return cues.sort((a, b) => a.start - b.start);
+}
+
+function isValidTranscriptCue({ start, end, text }) {
+  return Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start && text.trim() !== '';
 }
 
 async function readTranscriptWorkbook(file) {
@@ -37,6 +39,7 @@ async function readTranscriptWorkbook(file) {
   const sharedLink = links.find(link => link.getAttribute('Type').endsWith('/sharedStrings'));
   const strings = sharedLink ? elements(await readXml(pathOf(sharedLink)), 'si').map(spreadsheetText) : [];
 
+  let foundTranscriptHeaders = false;
   for (const sheet of elements(workbook, 'sheet')) {
     const relationshipId = [...sheet.attributes].find(attribute => attribute.localName === 'id')?.value;
     const link = links.find(link => link.getAttribute('Id') === relationshipId && link.getAttribute('Type').endsWith('/worksheet'));
@@ -51,8 +54,11 @@ async function readTranscriptWorkbook(file) {
       return [column, type === 's' ? strings[Number(value)] ?? '' : value];
     })));
     const cues = cuesFromWorksheet(rows);
-    if (cues) return cues;
+    if (!cues) continue;
+    foundTranscriptHeaders = true;
+    if (cues.some(isValidTranscriptCue)) return cues;
   }
+  if (foundTranscriptHeaders) return [];
   throw Error('The workbook needs start_time, end_time, and text columns.');
 }
 
